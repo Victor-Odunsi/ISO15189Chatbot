@@ -131,7 +131,7 @@ DATABASE_URL=<your Supabase pooler url> alembic upgrade head
 - **LangChain (LCEL)** – hybrid retrieval + generation pipeline
 - **FastAPI** – backend API, Server-Sent Events streaming
 - **pgvector + rank_bm25** – dense + sparse retrieval
-- **sentence-transformers** – embeddings and cross-encoder reranking
+- **fastembed (ONNX Runtime)** – embeddings (bge-small-en) and cross-encoder reranking (ms-marco-MiniLM-L-6-v2), no torch
 - **PostgreSQL + SQLAlchemy + Alembic** – vector store and chat history persistence
 - **Redis** – shared rate-limit storage
 - **Next.js + TypeScript + Tailwind CSS** – frontend

@@ -2,12 +2,9 @@
 # requirements.txt is generated from this file -- edit here, then recompile:
 #
 #   uv pip compile requirements.in -o requirements.txt \
-#     --python-version 3.11 --python-platform x86_64-manylinux_2_28 \
-#     --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+#     --python-version 3.11 --python-platform x86_64-manylinux_2_28
 #
 # Dev/test/eval tooling lives in requirements-dev.txt, never here.
---extra-index-url https://download.pytorch.org/whl/cpu
-
 # Web server + API
 fastapi==0.116.1
 uvicorn==0.35.0
@@ -37,10 +34,9 @@ langchain-mistralai==0.2.11
 langchain-openai==0.3.30
 
 # Retrieval
-langchain-huggingface==0.3.1
-sentence-transformers==5.1.0
-# CPU-only build: the default PyPI wheel is the CUDA build plus several GB of
-# nvidia-* libraries this CPU-only Lambda never uses.
-torch==2.8.0+cpu
+# ONNX Runtime models instead of torch/sentence-transformers: same model
+# weights and identical retrieval (evals/embedding_backend_parity.py), with
+# ~1GB less for Lambda to read from the image on a cold start.
+fastembed==0.9.1
 rank_bm25==0.2.2
 pypdf==6.0.0                 # PyPDFLoader in ingestion

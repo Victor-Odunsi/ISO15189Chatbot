@@ -103,3 +103,19 @@ body {
 .thinking-text {
   animation: thinking-pulse 1.4s ease-in-out infinite;
 }
+
+/* GFM tables (remark-gfm) -- Tailwind's preflight strips table borders. */
+.markdown-content table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0 0 0.6em;
+}
+
+.markdown-content th,
+.markdown-content td {
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.15));
+  padding: 0.35em 0.6em;
+  text-align: left;
+  vertical-align: top;
+}

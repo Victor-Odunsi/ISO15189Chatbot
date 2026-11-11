@@ -19,6 +19,13 @@ class FakeGenerationChain:
             yield chunk
 
 
+@pytest.fixture(autouse=True)
+def _models_ready():
+    # Content questions wait for the retrieval models; tests never load them.
+    with patch("app.api.chat.wait_for_models", return_value=True):
+        yield
+
+
 @pytest.fixture
 def client():
     from app.main import app
@@ -65,6 +72,29 @@ def test_chat_emits_error_event_on_failure(client):
         assert response.status_code == 200
         assert "event: error" in response.text
         assert "event: end" not in response.text
+
+
+def test_chat_fails_fast_while_models_warm_up(client, capsys):
+    insert = AsyncMock()
+    with patch("app.api.chat.get_chat_context", new=AsyncMock(return_value=[])), patch(
+        "app.api.chat.insert_message", new=insert
+    ), patch(
+        "app.api.chat.analyze_query",
+        new=AsyncMock(return_value=FakeAnalysis("What is clause 4.1?", "general")),
+    ), patch(
+        "app.api.chat.wait_for_models", return_value=False
+    ), patch(
+        "app.api.chat.retrieve_context"
+    ) as retrieve:
+        response = client.post("/chat", json={"question": "What is clause 4.1?", "session_id": "test-session"})
+
+    assert "event: error" in response.text
+    assert "starting up" in response.text
+    retrieve.assert_not_called()
+    # The user resends the question, so this attempt must not be stored.
+    insert.assert_not_called()
+    trace = _request_traces(capsys)[-1]
+    assert trace["error"] == "models_warming"
 
 
 def _request_traces(capsys) -> list[dict]:
