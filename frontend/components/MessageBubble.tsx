@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { Message } from "@/lib/types";
 import { CitationChips } from "./CitationChips";
 import { ErrorBanner } from "./ErrorBanner";
@@ -19,7 +20,7 @@ export function MessageBubble({ message }: { message: Message }) {
           <ErrorBanner message={message.error} />
         ) : (
           <div className="markdown-content">
-            <ReactMarkdown>{message.content}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
           </div>
         )}
         {!isUser && message.citations && <CitationChips citations={message.citations} />}

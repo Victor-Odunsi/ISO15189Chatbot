@@ -17,9 +17,11 @@ what comes back, so this checks three levels:
 
 Plus load time and per-call latency for each backend.
 
-Needs fastembed, which isn't in requirements.txt. Install it WITHOUT deps so
-it can't upgrade huggingface-hub/tokenizers out from under transformers:
-  pip install --no-deps fastembed py-rust-stemmers loguru
+Production now runs the ONNX side (app/services/retrieval.py). This script is
+kept to re-check parity, e.g. before changing either model; it needs the torch
+side installed separately, since it's no longer in requirements.txt:
+  pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+    torch==2.8.0+cpu sentence-transformers==5.1.0 langchain-huggingface==0.3.1
 
 Usage: python -m evals.embedding_backend_parity [--queries path.jsonl]
   queries file: JSONL with a "standalone_question" or "question" field per line
@@ -36,10 +38,11 @@ from sqlalchemy import select
 
 from app.db.models import Chunk
 from app.db.session import SyncSessionLocal
-from app.services.retrieval import DENSE_K, HF_CACHE_DIR, RERANK_TOP_K, RERANKER_MODEL
+from app.services.retrieval import DENSE_K, HF_CACHE_DIR, RERANK_TOP_K
 
 EMBED_MODEL = "BAAI/bge-small-en"
-ONNX_RERANKER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # ONNX export of RERANKER_MODEL
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # torch original
+ONNX_RERANKER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # its ONNX export
 DEFAULT_QUERIES = Path(__file__).parent / "dataset.jsonl"
 
 

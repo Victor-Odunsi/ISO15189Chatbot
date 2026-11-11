@@ -14,6 +14,8 @@ os.environ.setdefault("ADMIN_API_KEY", "test-admin-key")
 # app.core.config.redis_url) so limits are shared across concurrent
 # processes, but tests shouldn't need a real Redis instance to pass.
 os.environ.setdefault("REDIS_URL", "memory://")
+# Tests never load the real embedding/reranker models.
+os.environ.setdefault("WARM_MODELS_ON_STARTUP", "false")
 
 
 @pytest.fixture(autouse=True)

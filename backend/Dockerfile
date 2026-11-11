@@ -10,14 +10,6 @@ WORKDIR /app/backend
 
 RUN pip install --upgrade pip
 
-# requirements.txt pins torch==2.8.0+cpu (the default PyPI wheel is the CUDA
-# build, several GB of nvidia-* libraries a CPU-only Lambda never uses).
-# Installing it in its own earlier layer is just a build-cache optimisation:
-# torch is by far the largest dependency and changes least often, so editing
-# any other requirement doesn't re-download it.
-RUN pip install --default-timeout=100 --no-cache-dir \
-    --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu
-
 COPY backend/requirements.txt .
 RUN pip install --default-timeout=100 --no-cache-dir -r requirements.txt
 
@@ -28,9 +20,10 @@ RUN pip install --default-timeout=100 --no-cache-dir -r requirements.txt
 # hanging. Read-only at runtime is fine: loading from a cache doesn't write.
 ENV HF_CACHE_DIR=/opt/hf_cache
 RUN python -c "\
-from sentence_transformers import SentenceTransformer, CrossEncoder; \
-SentenceTransformer('BAAI/bge-small-en', cache_folder='/opt/hf_cache'); \
-CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2', cache_folder='/opt/hf_cache')"
+from fastembed import TextEmbedding; \
+from fastembed.rerank.cross_encoder import TextCrossEncoder; \
+TextEmbedding('BAAI/bge-small-en', cache_dir='/opt/hf_cache'); \
+TextCrossEncoder('Xenova/ms-marco-MiniLM-L-6-v2', cache_dir='/opt/hf_cache')"
 ENV HF_HUB_OFFLINE=1
 
 COPY backend/ .

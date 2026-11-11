@@ -1,6 +1,7 @@
 import logging
 import os
 import pickle
+import threading
 from functools import lru_cache
 
 import boto3
@@ -10,7 +11,7 @@ from langchain_core.documents import Document
 from sqlalchemy import select
 
 from app.core.config import aws_region, s3_bucket
-from app.core.tracing import stack_dumps_while_slow, stage
+from app.core.tracing import log_trace, stack_dumps_while_slow, stage, start_trace
 from app.db.models import Chunk
 from app.db.session import SyncSessionLocal
 
@@ -23,7 +24,10 @@ SPARSE_K = 15
 RRF_K = 60
 RERANK_TOP_K = 5
 
-RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+EMBED_MODEL = "BAAI/bge-small-en"
+# ONNX export of cross-encoder/ms-marco-MiniLM-L-6-v2, the torch reranker this
+# replaced -- same weights, top-5 identical on the parity eval.
+RERANKER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
 
 s3_client = boto3.client("s3", region_name=aws_region)
 
@@ -35,34 +39,48 @@ s3_client = boto3.client("s3", region_name=aws_region)
 # /tmp remains the default for local runs outside Docker, where the first
 # call still downloads.
 HF_CACHE_DIR = os.getenv("HF_CACHE_DIR", "/tmp/hf_cache")
+OFFLINE = os.getenv("HF_HUB_OFFLINE") == "1"
+
+# ONNX Runtime sizes its thread pool from os.cpu_count(), which in a container
+# is the host's cores, not the CPU share actually granted. Capped at 1.2 CPUs
+# while seeing 8, the default ran rerank in 5.0s vs 0.6s with 2 threads (and
+# embed_query in 350ms vs 5ms) -- threads fighting over too little CPU.
+MODEL_THREADS = int(os.getenv("MODEL_THREADS", "2"))
+
+
+class OnnxEmbeddings:
+    """bge-small-en on ONNX Runtime, behind the embed_query/embed_documents
+    interface ingestion and the evals already use. No query instruction
+    prefix -- matching how the stored chunk vectors were made, so the existing
+    index needs no re-embedding (evals/embedding_backend_parity.py: cosine
+    1.000 vs the stored vectors, identical top-15)."""
+
+    def __init__(self, model):
+        self._model = model
+
+    def embed_query(self, text: str) -> list[float]:
+        return next(iter(self._model.embed([text]))).tolist()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [vec.tolist() for vec in self._model.embed(texts)]
 
 
 @lru_cache(maxsize=1)
-def get_embeddings():
-    # Deferred: langchain_huggingface pulls in torch/sentence_transformers,
-    # a genuinely slow import. At module level, it blocked uvicorn from
-    # starting at all on a cold container -- even a bare CORS preflight
-    # had to wait for it, since nothing can respond until the app finishes
-    # importing. Deferring it here means only requests that actually need
-    # embeddings (not chitchat, not session/message endpoints) pay that cost.
-    #
-    # On Lambda this load ran >118s (vs ~5s locally under the same CPU/memory
-    # limits), so it's wrapped in periodic stack dumps to show what it's doing.
-    # torch and sentence_transformers are imported explicitly, one stage each:
-    # HuggingFaceEmbeddings imports them lazily inside its constructor, which
-    # previously hid the import cost inside load_embedder.
+def get_embeddings() -> OnnxEmbeddings:
+    # Deferred so only requests that need embeddings (not chitchat or the
+    # session endpoints) pay for loading the model. This used to be
+    # torch + sentence-transformers, whose import alone took 100s on the first
+    # Lambda container after a deploy -- reading ~1GB of library files from the
+    # lazily loaded image -- and is now onnxruntime.
     with stack_dumps_while_slow("embedder load"):
-        with stage("import_torch"):
-            import torch  # noqa: F401
-        with stage("import_sentence_transformers"):
-            import sentence_transformers  # noqa: F401
-            from langchain_huggingface import HuggingFaceEmbeddings
+        with stage("import_fastembed"):
+            from fastembed import TextEmbedding
 
         with stage("load_embedder"):
-            return HuggingFaceEmbeddings(
-                model_name="BAAI/bge-small-en",
-                model_kwargs={"device": "cpu"},
-                cache_folder=HF_CACHE_DIR,
+            return OnnxEmbeddings(
+                TextEmbedding(
+                    EMBED_MODEL, cache_dir=HF_CACHE_DIR, local_files_only=OFFLINE, threads=MODEL_THREADS
+                )
             )
 
 
@@ -112,11 +130,50 @@ def get_bm25_retriever():
 
 
 @lru_cache(maxsize=1)
-def get_reranker() -> "CrossEncoder":
-    from sentence_transformers import CrossEncoder  # see get_embeddings() above
+def get_reranker():
+    from fastembed.rerank.cross_encoder import TextCrossEncoder  # see get_embeddings() above
 
     with stack_dumps_while_slow("reranker load"), stage("load_reranker"):
-        return CrossEncoder(RERANKER_MODEL, cache_folder=HF_CACHE_DIR)
+        return TextCrossEncoder(
+            RERANKER_MODEL, cache_dir=HF_CACHE_DIR, local_files_only=OFFLINE, threads=MODEL_THREADS
+        )
+
+
+_warm_started = threading.Lock()
+_warm_done = threading.Event()
+
+
+def _warm_models() -> None:
+    # Loads both models and runs one throwaway inference each. The inference
+    # matters: on Lambda, load_embedder/load_reranker returned in <7s but the
+    # first embed_query/rerank then took 9s/18s -- the weights are only read
+    # from the (lazily loaded) image on first use. Logged as its own trace
+    # since no request owns this work.
+    trace = start_trace(route="warmup", cpu_count=os.cpu_count(), model_threads=MODEL_THREADS)
+    try:
+        with stage("warm_embedder"):
+            get_embeddings().embed_query("warm up")
+        with stage("warm_reranker"):
+            list(get_reranker().rerank("warm up", ["warm up"]))
+    except Exception as e:
+        # Requests will retry the load themselves and surface the real error.
+        logger.exception("Model warm-up failed")
+        trace["error"] = type(e).__name__
+    finally:
+        _warm_done.set()
+        log_trace(trace)
+
+
+def start_model_warmup() -> None:
+    """Start loading the retrieval models in the background (idempotent)."""
+    if _warm_started.acquire(blocking=False):
+        threading.Thread(target=_warm_models, name="model-warmup", daemon=True).start()
+
+
+def wait_for_models(timeout_s: float) -> bool:
+    """Block until warm-up finishes or timeout_s passes; True if finished."""
+    start_model_warmup()
+    return _warm_done.wait(timeout_s)
 
 
 def reciprocal_rank_fusion(
@@ -147,10 +204,9 @@ def reciprocal_rank_fusion(
 def rerank(query: str, documents: list[Document], top_k: int = RERANK_TOP_K) -> list[Document]:
     if not documents:
         return []
-    pairs = [(query, doc.page_content) for doc in documents]
     reranker = get_reranker()
     with stage("rerank"):
-        scores = reranker.predict(pairs)
+        scores = list(reranker.rerank(query, [doc.page_content for doc in documents]))
     ranked = sorted(zip(scores, documents), key=lambda pair: pair[0], reverse=True)
     return [doc for _, doc in ranked[:top_k]]
 

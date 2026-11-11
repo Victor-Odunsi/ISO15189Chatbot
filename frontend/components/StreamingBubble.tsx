@@ -1,4 +1,5 @@
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { Citation } from "@/lib/types";
 import { CitationChips } from "./CitationChips";
 import { ThinkingIndicator } from "./ThinkingIndicator";
@@ -14,7 +15,7 @@ export function StreamingBubble({ text, citations }: StreamingBubbleProps) {
       <div className="max-w-[80%] rounded-2xl border border-border bg-surface px-4 py-2.5 text-sm leading-relaxed text-foreground">
         {text ? (
           <div className="markdown-content">
-            <ReactMarkdown>{text}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
           </div>
         ) : (
           <ThinkingIndicator />
